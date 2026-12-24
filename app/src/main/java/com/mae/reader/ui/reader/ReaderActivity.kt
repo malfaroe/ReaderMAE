@@ -3,12 +3,16 @@ package com.mae.reader.ui.reader
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.util.Base64
 import android.view.ActionMode
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -102,9 +106,38 @@ class ReaderActivity : AppCompatActivity() {
                     view.postDelayed({ measurePagesAndRestore(view) }, 250)
                 }
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                @Deprecated("Android < 7 solo llama a esta variante")
+                override fun shouldOverrideUrlLoading(view: WebView, url: String) = true
             }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) addJavascriptInterface(JsBridge(), "MAEBridge")
         }
         binding.webView.post { fitWebViewToLineGrid() }
+    }
+
+    // evaluateJavascript existe desde Android 4.4; antes el resultado vuelve por un puente JS.
+    private val jsCallbacks = HashMap<Int, (String?) -> Unit>()
+    private var nextJsId = 0
+
+    private inner class JsBridge {
+        @JavascriptInterface
+        fun result(id: Int, value: String?) {
+            runOnUiThread { jsCallbacks.remove(id)?.invoke(value) }
+        }
+    }
+
+    private fun runJs(js: String, callback: ((String?) -> Unit)? = null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            binding.webView.evaluateJavascript(js, callback?.let { cb -> ValueCallback<String> { cb(it) } })
+            return
+        }
+        val id = nextJsId++
+        if (callback != null) jsCallbacks[id] = callback
+        // En Base64 para que loadUrl no decodifique los % del script; escape+decodeURIComponent recupera el UTF-8
+        val b64 = Base64.encodeToString(js.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        binding.webView.loadUrl(
+            "javascript:(function(){var v=eval(decodeURIComponent(escape(atob('$b64'))));" +
+                "MAEBridge.result($id,JSON.stringify(v===undefined?null:v));})()"
+        )
     }
 
     private fun fitWebViewToLineGrid() {
@@ -129,7 +162,7 @@ class ReaderActivity : AppCompatActivity() {
         if (pageHeightPx <= 0) { fitWebViewToLineGrid(); return }
 
         val paddingCss = if (pageHeightCss > 0) pageHeightCss else 300.0
-        view.evaluateJavascript("document.documentElement.scrollHeight - $paddingCss") { result ->
+        runJs("document.documentElement.scrollHeight - $paddingCss") { result ->
             val contentCss = result?.trim()?.toDoubleOrNull()?.coerceAtLeast(lineHeightCss)
                 ?: pageHeightCss
             val contentPx = (contentCss * density).roundToInt()
@@ -172,7 +205,7 @@ class ReaderActivity : AppCompatActivity() {
               return e?e.getBoundingClientRect().top+window.scrollY:-1;
             })(${JSONObject.quote(entry.anchor ?: "")},${JSONObject.quote(label)})
         """.trimIndent()
-        binding.webView.evaluateJavascript(js) { result ->
+        runJs(js) { result ->
             val topCss = result?.toDoubleOrNull() ?: -1.0
             goToPage(if (topCss < 0 || pageHeightPx <= 0) 0 else (topCss * density).roundToInt() / pageHeightPx)
         }
@@ -186,7 +219,7 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun scrollToPage(page: Int) {
         val scrollCss = page.toDouble() * pageHeightCss
-        binding.webView.evaluateJavascript("window.scrollTo(0,$scrollCss);void 0;", null)
+        runJs("window.scrollTo(0,$scrollCss);void 0;")
     }
 
     private fun updateProgress() {
@@ -205,13 +238,13 @@ class ReaderActivity : AppCompatActivity() {
             (function(){
               var s=document.body.style;
               s.fontSize='${fontSize}px';
-              document.querySelectorAll('h1').forEach(function(e){e.style.fontSize='${fontSize+6}px';});
-              document.querySelectorAll('h2').forEach(function(e){e.style.fontSize='${fontSize+2}px';});
-              document.querySelectorAll('h3').forEach(function(e){e.style.fontSize='${fontSize}px';});
+              Array.prototype.forEach.call(document.querySelectorAll('h1'),function(e){e.style.fontSize='${fontSize+6}px';});
+              Array.prototype.forEach.call(document.querySelectorAll('h2'),function(e){e.style.fontSize='${fontSize+2}px';});
+              Array.prototype.forEach.call(document.querySelectorAll('h3'),function(e){e.style.fontSize='${fontSize}px';});
             })();void 0;
         """.trimIndent()
 
-        binding.webView.evaluateJavascript(js) {
+        runJs(js) {
             // Tras el reflow del DOM, recalcular páginas y volver a la posición actual
             binding.webView.postDelayed({ silentRemeasure() }, 200)
         }
@@ -220,7 +253,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun silentRemeasure() {
         if (pageHeightPx <= 0) return
         val paddingCss = if (pageHeightCss > 0) pageHeightCss else 300.0
-        binding.webView.evaluateJavascript("document.documentElement.scrollHeight - $paddingCss") { result ->
+        runJs("document.documentElement.scrollHeight - $paddingCss") { result ->
             val contentCss = result?.trim()?.toDoubleOrNull()?.coerceAtLeast(lineHeightCss)
                 ?: pageHeightCss
             val contentPx = (contentCss * density).roundToInt()

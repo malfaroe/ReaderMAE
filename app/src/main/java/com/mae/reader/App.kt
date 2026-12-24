@@ -1,9 +1,10 @@
 package com.mae.reader
 
-import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.multidex.MultiDexApplication
 
-class App : Application() {
+// MultiDexApplication: antes de Android 5 el runtime no carga varios .dex solo
+class App : MultiDexApplication() {
     override fun onCreate() {
         super.onCreate()
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
